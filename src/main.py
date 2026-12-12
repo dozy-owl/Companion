@@ -803,20 +803,21 @@ class CompanionApp(ft.Column):
                         step.get("planned_seconds", 0)
                     )
 
-                    step_completed = bool(
-                        step.get("completed", False)
+                    step_status_value = step.get(
+                        "status",
+                        "completed" if step.get("completed") else "pending"
                     )
 
-                    step_status = (
-                        "✓ Выполнен"
-                        if step_completed
-                        else "○ Не завершён"
-                    )
+                    status_map = {
+                        "completed": ("✓ Выполнен", CYAN),
+                        "skipped": ("↷ Пропущен", ft.Colors.ORANGE_800),
+                        "current": ("● Текущий", JELLY),
+                        "pending": ("○ Не начат", MUTED),
+                    }
 
-                    step_status_color = (
-                        CYAN
-                        if step_completed
-                        else ft.Colors.ORANGE_800
+                    step_status, step_status_color = status_map.get(
+                        step_status_value,
+                        ("○ Не начат", MUTED)
                     )
 
                     report_controls.append(
@@ -1018,17 +1019,13 @@ class CompanionApp(ft.Column):
         self._session_active_since = None
         self._session_active_seconds = 0.0
 
-        # Начинаем новую историю фактических интервалов.
         self._session_active_intervals = []
         self._session_interval_started_at = None
 
         self._session_task_name = task.task_name
         self._session_task = task
 
-        self._session_planned_seconds = sum(
-            max(1, int(st.get("minutes", 5))) * 60
-            for st in task.steps
-        )
+        self._session_planned_seconds = 0
 
         self._session_notes = ""
         self._session_id = str(uuid.uuid4())
@@ -1044,21 +1041,29 @@ class CompanionApp(ft.Column):
             except (ValueError, TypeError):
                 planned = 5 * 60
 
+            self._session_planned_seconds += planned
+
             self._session_step_times.append({
                 "text": step.get("text", "Микрошаг"),
                 "planned_seconds": planned,
                 "active_seconds": 0.0,
-                "completed": False
+                "completed": False,
+                "status": "pending"
             })
 
-        self._session_current_step_index = 0
+        self._session_current_step_index = (
+            0 if self._session_step_times else -1
+        )
+
+        if self._session_step_times:
+            self._session_step_times[0]["status"] = "current"
+
         self._session_step_active_since = None
 
         started = self._session_started_at.isoformat(
             timespec="seconds"
         )
 
-        # Создаём запись сразу при запуске сессии.
         with db_connect() as con:
             con.execute(
                 """
@@ -1088,7 +1093,7 @@ class CompanionApp(ft.Column):
                     ),
                 )
             )
-
+        
     def _get_session_active_seconds(self):
         active_seconds = self._session_active_seconds
 
@@ -1159,6 +1164,10 @@ class CompanionApp(ft.Column):
         for index, step in enumerate(self._session_step_times):
             saved_step = dict(step)
 
+            saved_step["completed"] = (
+                saved_step.get("status") == "completed"
+            )
+
             saved_step["active_seconds"] = round(
                 self._get_step_active_seconds(index)
             )
@@ -1177,6 +1186,7 @@ class CompanionApp(ft.Column):
                 UPDATE sessions
                 SET ended_at = ?,
                     active_seconds = ?,
+                    planned_seconds = ?,
                     notes = ?,
                     step_times_json = ?,
                     active_intervals_json = ?
@@ -1184,7 +1194,8 @@ class CompanionApp(ft.Column):
                 """,
                 (
                     ended,
-                    round(active_seconds),
+                    round(active_seconds),                    
+                    self._session_planned_seconds,
                     self._session_notes,
                     json.dumps(
                         step_times,
@@ -1257,11 +1268,52 @@ class CompanionApp(ft.Column):
 
         self._persist_session_progress()
 
+    def _set_step_status(self, index, status):
+        if not (0 <= index < len(self._session_step_times)):
+            return
+
+        step = self._session_step_times[index]
+
+        step["status"] = status
+        step["completed"] = status == "completed"
+
+        self._persist_session_progress()
+
+
     def _complete_current_step(self):
         index = self._session_current_step_index
 
-        if index < len(self._session_step_times):
-            self._session_step_times[index]["completed"] = True
+        if not (0 <= index < len(self._session_step_times)):
+            return
+
+        self._set_step_status(index, "completed")
+
+
+    def _skip_current_step(self):
+        index = self._session_current_step_index
+
+        if not (0 <= index < len(self._session_step_times)):
+            return
+
+        self._set_step_status(index, "skipped")
+
+
+    def _activate_step(self, index):
+        if not (0 <= index < len(self._session_step_times)):
+            return
+
+        self._session_current_step_index = index
+
+        for i, step in enumerate(self._session_step_times):
+            if step.get("status") == "completed":
+                continue
+
+            if step.get("status") == "skipped":
+                continue
+
+            step["status"] = (
+                "current" if i == index else "pending"
+            )
 
         self._persist_session_progress()
 
@@ -1280,16 +1332,15 @@ class CompanionApp(ft.Column):
             timespec="seconds"
         )
 
-        # При успешном завершении все шаги отмечаются выполненными.
-        # При прерывании сохраняется реальный статус каждого шага.
-        if completed:
-            for step in self._session_step_times:
-                step["completed"] = True
-
         step_times_json = json.dumps(
             [
                 {
                     **step,
+                    "completed": step.get("status") == "completed",
+                    "status": step.get(
+                        "status",
+                        "completed" if step.get("completed") else "pending"
+                    ),
                     "active_seconds": round(
                         step["active_seconds"]
                     )
@@ -1705,68 +1756,99 @@ class CompanionApp(ft.Column):
 
             self.update()
 
-        def next_step(e):
+        def next_step(e, skipped=False):
             nonlocal current_step_index
             nonlocal time_left
             nonlocal total_time
             nonlocal timer_running
             nonlocal timer_generation
+            nonlocal n_steps
 
-            # Останавливаем учёт времени текущего шага.
+            if current_step_index >= len(self._session_step_times):
+                return
+
             timer_running = False
+            timer_generation += 1
+
             self._set_session_running(False)
 
-            # Текущий шаг считается завершённым только
-            # после явного нажатия «Дальше».
-            self._complete_current_step()
+            if skipped:
+                self._skip_current_step()
+            else:
+                self._complete_current_step()
+
+            # Ищем следующий шаг, который ещё не завершён и не пропущен.
+            next_index = next(
+                (
+                    i for i in range(current_step_index + 1, len(self._session_step_times))
+                    if self._session_step_times[i].get("status") not in (
+                        "completed", "skipped"
+                    )
+                ),
+                None
+            )
+
+            if next_index is None:
+                self._session_notes = notes_field.value or ""
+
+                # Задача завершается только при выполнении всех шагов.
+                all_completed = all(
+                    st.get("status") == "completed"
+                    for st in self._session_step_times
+                )
+
+                self.end_session(success=all_completed)
+                return
+
+            current_step_index = next_index
+            n_steps = len(self._session_step_times)
+
+            self._activate_step(current_step_index)
+
+            progress_text.value = (
+                f"Шаг {current_step_index + 1} из {n_steps}"
+            )
+
+            step_bar.value = current_step_index / n_steps
+
+            step_text.value = self._session_step_times[
+                current_step_index
+            ]["text"]
+
+            mins = max(
+                1,
+                int(
+                    self._session_step_times[current_step_index][
+                        "planned_seconds"
+                    ] / 60
+                )
+            )
+
+            time_left = mins * 60
+            total_time = time_left
+
+            refresh_timer()
+            timer_text.color = CYAN
+
+            refresh_steps()
+
+            timer_running = True
+            self._set_session_running(True)
 
             timer_generation += 1
-            current_step_index += 1
+            pause_btn.icon = ft.Icons.PAUSE
 
-            self._session_current_step_index = current_step_index
+            play("bubble")
 
-            if current_step_index < n_steps:
-                progress_text.value = (
-                    f"Шаг {current_step_index + 1} из {n_steps}"
-                )
+            fit_height()
 
-                step_bar.value = current_step_index / n_steps
+            self.update()
+            self.page.update()
 
-                refresh_steps()
+            self.page.run_task(run_timer)
 
-                step_text.value = task.steps[
-                    current_step_index
-                ]["text"]
-
-                mins = get_step_mins(current_step_index)
-
-                time_left = mins * 60
-                total_time = time_left
-
-                refresh_timer()
-                timer_text.color = CYAN
-
-                timer_running = True
-                self._set_session_running(True)
-
-                timer_generation += 1
-                pause_btn.icon = ft.Icons.PAUSE
-
-                play("bubble")
-
-                fit_height()
-
-                self.update()
-                self.page.update()
-
-                self.page.run_task(run_timer)
-
-            else:
-                self._session_notes = (
-                    notes_field.value or ""
-                )
-
-                self.end_session(success=True)
+        def skip_step(e):
+            next_step(e, skipped=True)
 
         def exit_session(e):
             nonlocal timer_running
@@ -1882,6 +1964,18 @@ class CompanionApp(ft.Column):
             )
         )
 
+        skip_btn_full = ft.OutlinedButton(
+            "Пропустить шаг",
+            icon=ft.Icons.SKIP_NEXT,
+            on_click=skip_step
+        )
+
+        skip_btn_compact = ft.TextButton(
+            "Пропустить",
+            icon=ft.Icons.SKIP_NEXT,
+            on_click=skip_step
+        )
+
         exit_btn = ft.TextButton(
             "Прервать сессию",
             on_click=exit_session
@@ -1907,68 +2001,88 @@ class CompanionApp(ft.Column):
         )
 
         def refresh_steps():
-            """
-            Перерисовывает список:
-            ✓ сделано,
-            ● сейчас,
-            ○ впереди.
-            """
-
             rows = []
 
-            for i, st in enumerate(task.steps):
-                done = i < current_step_index
-                cur = i == current_step_index
+            status_map = {
+                "completed": (
+                    ft.Icons.CHECK_CIRCLE,
+                    CYAN,
+                    "Выполнен"
+                ),
+                "skipped": (
+                    ft.Icons.SKIP_NEXT,
+                    ft.Colors.ORANGE_800,
+                    "Пропущен"
+                ),
+                "current": (
+                    ft.Icons.RADIO_BUTTON_CHECKED,
+                    JELLY,
+                    "Сейчас"
+                ),
+                "pending": (
+                    ft.Icons.RADIO_BUTTON_UNCHECKED,
+                    MUTED,
+                    "Впереди"
+                )
+            }
 
-                if done:
-                    icon = ft.Icons.CHECK_CIRCLE
-                    color = CYAN
+            completed_count = sum(
+                1 for st in self._session_step_times
+                if st.get("status") == "completed"
+            )
 
-                elif cur:
-                    icon = ft.Icons.RADIO_BUTTON_CHECKED
-                    color = CYAN
+            skipped_count = sum(
+                1 for st in self._session_step_times
+                if st.get("status") == "skipped"
+            )
 
-                else:
-                    icon = ft.Icons.RADIO_BUTTON_UNCHECKED
-                    color = MUTED
+            for i, st in enumerate(self._session_step_times):
+                status = st.get("status", "pending")
+
+                icon, color, label = status_map.get(
+                    status,
+                    status_map["pending"]
+                )
 
                 rows.append(
                     ft.Row(
                         spacing=8,
                         vertical_alignment=ft.CrossAxisAlignment.CENTER,
                         controls=[
-                            ft.Icon(
-                                icon,
-                                size=18,
-                                color=color
-                            ),
+                            ft.Icon(icon, size=18, color=color),
                             ft.Text(
                                 st["text"],
                                 size=13,
                                 expand=True,
-                                color=MUTED if done else FOAM,
+                                color=FOAM,
                                 weight=(
                                     ft.FontWeight.BOLD
-                                    if cur
+                                    if status == "current"
                                     else ft.FontWeight.NORMAL
                                 )
                             ),
                             ft.Text(
-                                f"{st.get('minutes', 5)} мин",
+                                label,
+                                size=10,
+                                color=color
+                            ),
+                            ft.Text(
+                                f"{int(st.get('planned_seconds', 300) / 60)} мин",
                                 size=11,
                                 color=MUTED
-                            ),
-                        ],
+                            )
+                        ]
                     )
                 )
 
             steps_holder.controls = rows
 
             steps_header.value = (
-                f"Шаги: выполнено "
-                f"{current_step_index} из {n_steps}"
+                f"Выполнено: {completed_count} · "
+                f"Пропущено: {skipped_count} · "
+                f"Всего: {len(self._session_step_times)}"
             )
-
+        
         def toggle_steps(e):
             ui["steps_open"] = not ui["steps_open"]
             render()
@@ -1985,15 +2099,34 @@ class CompanionApp(ft.Column):
             )
 
             h = (
-                314
+                340
                 + 18 * lines
-                + (115 if ui["notes_open"] else 0)
+                + (200 if ui["notes_open"] else 0)
             )
 
             if ui["steps_open"]:
                 h += min(n_steps, 5) * 28 + 14
 
-            self._set_window(300, h, True)
+            self._set_window(360, h, True)
+
+        def sync_task_steps():
+            task.steps = [
+                {
+                    "text": st["text"],
+                    "minutes": max(
+                        1,
+                        int(st.get("planned_seconds", 300) / 60)
+                    )
+                }
+                for st in self._session_step_times
+            ]
+
+            self._session_planned_seconds = sum(
+                st.get("planned_seconds", 300)
+                for st in self._session_step_times
+            )
+
+            self._save_task(task)
 
         # ----- сборка раскладки под режим -----
 
@@ -2001,6 +2134,7 @@ class CompanionApp(ft.Column):
             c = ui["compact"]
 
             step_text.size = 15 if c else 30
+            progress_text.size = 11 if c else 14
 
             step_text.text_align = (
                 ft.TextAlign.LEFT
@@ -2042,38 +2176,64 @@ class CompanionApp(ft.Column):
 
             refresh_steps()
 
+            
             if c:
                 notes_field.expand = False
                 notes_field.min_lines = 3
                 notes_field.max_lines = 3
                 notes_field.visible = ui["notes_open"]
 
+                # Карточка текущего микрошагa
                 step_card = glass(
                     ft.Column(
-                        spacing=6,
+                        spacing=8,
+                        horizontal_alignment=ft.CrossAxisAlignment.CENTER,
                         controls=[
-                            ft.Row(
-                                [
-                                    progress_text,
-                                    ft.Row(
-                                        [
-                                            sound_btn,
-                                            mode_btn,
-                                            exit_icon
-                                        ],
-                                        spacing=0
-                                    )
-                                ],
-                                alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
-                                vertical_alignment=ft.CrossAxisAlignment.CENTER
-                            ),
+                            progress_text,
                             step_bar,
                             step_text,
                         ]
                     ),
-                    padding=10
+                    padding=12
                 )
 
+                # Настройка списка микрошагов
+                steps_holder.expand = False
+                steps_holder.height = min(n_steps, 5) * 28
+                steps_holder.visible = ui["steps_open"]
+
+                # Карточка списка и кнопок
+                steps_card = glass(
+                    ft.Column(
+                        spacing=4,
+                        controls=[
+                            ft.Row(
+                                [
+                                    steps_header,
+                                    steps_toggle
+                                ],
+                                alignment=ft.MainAxisAlignment.SPACE_BETWEEN
+                            ),
+                            steps_holder,
+                            ft.Row(
+                                [
+                                    next_btn_compact,
+                                    skip_btn_compact
+                                ],
+                                alignment=ft.MainAxisAlignment.CENTER,
+                                spacing=12
+                            ),
+                        ]
+                    ),
+                    padding=ft.Padding(
+                        left=12,
+                        top=4,
+                        right=4,
+                        bottom=12 if ui["steps_open"] else 4
+                    )
+                )
+
+                # Карточка таймера
                 timer_card = glass(
                     ft.Column(
                         spacing=4,
@@ -2087,8 +2247,7 @@ class CompanionApp(ft.Column):
                                             pause_btn
                                         ],
                                         spacing=0
-                                    ),
-                                    next_btn_compact
+                                    )
                                 ],
                                 alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
                                 vertical_alignment=ft.CrossAxisAlignment.CENTER
@@ -2099,6 +2258,7 @@ class CompanionApp(ft.Column):
                     padding=10
                 )
 
+                # Карточка рабочей памяти
                 notes_card = glass(
                     ft.Column(
                         spacing=4,
@@ -2126,32 +2286,7 @@ class CompanionApp(ft.Column):
                     )
                 )
 
-                steps_holder.expand = False
-                steps_holder.height = min(n_steps, 5) * 28
-                steps_holder.visible = ui["steps_open"]
-
-                steps_card = glass(
-                    ft.Column(
-                        spacing=4,
-                        controls=[
-                            ft.Row(
-                                [
-                                    steps_header,
-                                    steps_toggle
-                                ],
-                                alignment=ft.MainAxisAlignment.SPACE_BETWEEN
-                            ),
-                            steps_holder,
-                        ]
-                    ),
-                    padding=ft.Padding(
-                        left=12,
-                        top=4,
-                        right=4,
-                        bottom=12 if ui["steps_open"] else 4
-                    )
-                )
-
+                # Общая раскладка
                 self.session_view.content = ft.Column(
                     expand=True,
                     spacing=8,
@@ -2219,7 +2354,6 @@ class CompanionApp(ft.Column):
                             ),
                             padding=18
                         ),
-                        next_btn_full,
                         exit_btn,
                     ],
                 )
@@ -2263,6 +2397,14 @@ class CompanionApp(ft.Column):
                             ),
                             steps_header,
                             steps_holder,
+                            ft.Row(
+                                [
+                                    next_btn_full,
+                                    skip_btn_full
+                                ],
+                                alignment=ft.MainAxisAlignment.CENTER,
+                                wrap=True
+                            ),
                         ]
                     ),
                 )
