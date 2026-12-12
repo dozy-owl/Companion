@@ -1,6 +1,7 @@
 
 import calendar
-from datetime import date, datetime, timedelta
+import json
+from datetime import date, datetime, timedelta, time
 
 import flet as ft
 
@@ -20,40 +21,88 @@ CALENDAR_CARD = "#FFFFFF"
 CALENDAR_BORDER = "#DCECF4"
 CALENDAR_BACKGROUND = "#F5FAFC"
 
+# ---------- Настройки временной шкалы ----------
+
+HOUR_HEIGHT = 60
+DAY_HEIGHT = 24 * HOUR_HEIGHT
+TIME_LABEL_WIDTH = 48
+WEEK_DAY_MIN_WIDTH = 135
+
+# Дополнительное пространство после последней секции.
+SCROLL_BOTTOM_SPACE = 100
+
+MONTH_NAMES = {
+    1: "Январь",
+    2: "Февраль",
+    3: "Март",
+    4: "Апрель",
+    5: "Май",
+    6: "Июнь",
+    7: "Июль",
+    8: "Август",
+    9: "Сентябрь",
+    10: "Октябрь",
+    11: "Ноябрь",
+    12: "Декабрь",
+}
+
+WEEKDAY_NAMES = [
+    "Понедельник",
+    "Вторник",
+    "Среда",
+    "Четверг",
+    "Пятница",
+    "Суббота",
+    "Воскресенье",
+]
+
+WEEKDAY_SHORT = [
+    "Пн",
+    "Вт",
+    "Ср",
+    "Чт",
+    "Пт",
+    "Сб",
+    "Вс",
+]
+
 
 class CalendarView(ft.Column):
     """
-    Календарь задач с тремя режимами:
+    Календарь задач и фактической работы.
 
+    Режимы:
         month — месяц;
-        week  — неделя;
-        day   — день.
+        week  — неделя с временной шкалой;
+        day   — день с временной шкалой.
 
     tasks_provider:
-        Функция, возвращающая актуальный список задач.
+        Возвращает актуальные задачи.
+
+    sessions_provider:
+        Возвращает записи из таблицы sessions.
 
     on_task_click:
-        Функция, вызываемая при нажатии на задачу.
-        Получает исходный объект задачи.
+        Вызывается при нажатии на задачу.
     """
 
     def __init__(
         self,
         tasks_provider,
         on_task_click=None,
+        sessions_provider=None,
     ):
         super().__init__(
             spacing=12,
             expand=True,
-            scroll=ft.ScrollMode.AUTO,
         )
 
         self.tasks_provider = tasks_provider
+        self.sessions_provider = sessions_provider
         self.on_task_click = on_task_click
 
         self.current_month = date.today().replace(day=1)
         self.selected_date = date.today()
-
         self.view_mode = "month"
 
         self.calendar = calendar.Calendar(
@@ -74,6 +123,7 @@ class CalendarView(ft.Column):
 
         self.calendar_grid = ft.Column(
             spacing=5,
+            horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
         )
 
         self.weekdays_row = self._build_weekdays()
@@ -103,7 +153,7 @@ class CalendarView(ft.Column):
             spacing=8,
         )
 
-        # ---------- Задачи с некорректной датой ----------
+        # ---------- Некорректные даты ----------
 
         self.invalid_dates_count_label = ft.Text(
             "",
@@ -112,6 +162,18 @@ class CalendarView(ft.Column):
         )
 
         self.invalid_dates_container = ft.Column(
+            spacing=8,
+        )
+
+        # ---------- Сессии выбранного дня ----------
+
+        self.sessions_summary = ft.Text(
+            "",
+            size=12,
+            color=CALENDAR_MUTED,
+        )
+
+        self.sessions_container = ft.Column(
             spacing=8,
         )
 
@@ -133,17 +195,37 @@ class CalendarView(ft.Column):
             )
             return []
 
+    def _get_sessions(self):
+        if self.sessions_provider is None:
+            return []
+
+        try:
+            sessions = self.sessions_provider()
+            return list(sessions or [])
+
+        except Exception as error:
+            print(
+                "Ошибка получения сессий календаря:",
+                error,
+            )
+            return []
+
     def _get_value(
         self,
-        task,
+        obj,
         name,
         default=None,
     ):
-        if isinstance(task, dict):
-            return task.get(name, default)
+        if isinstance(obj, dict):
+            return obj.get(name, default)
+
+        try:
+            return obj[name]
+        except (KeyError, TypeError, IndexError):
+            pass
 
         return getattr(
-            task,
+            obj,
             name,
             default,
         )
@@ -202,22 +284,6 @@ class CalendarView(ft.Column):
         return value
 
     def _parse_date(self, value):
-        """
-        Поддерживаемые форматы:
-
-            2026-12-12
-            2026/12/12
-            12.12.2026
-            12/12/2026
-            12-12-2026
-            12.12.26
-            12.12.26 13:00
-            12.12.2026 13:00
-            2026-12-12 13:00
-            2026-12-12T13:00:00
-
-        """
-
         if value is None:
             return None
 
@@ -235,7 +301,6 @@ class CalendarView(ft.Column):
         if not value:
             return None
 
-        # ISO datetime
         try:
             normalized = value.replace(
                 "Z",
@@ -251,30 +316,23 @@ class CalendarView(ft.Column):
         except ValueError:
             pass
 
-        # Остальные форматы
         formats = [
             "%Y-%m-%d",
             "%Y/%m/%d",
-
             "%d.%m.%Y",
             "%d/%m/%Y",
             "%d-%m-%Y",
-
             "%d.%m.%y",
             "%d/%m/%y",
             "%d-%m-%y",
-
             "%d.%m.%y %H:%M",
             "%d/%m/%y %H:%M",
             "%d-%m-%y %H:%M",
-
             "%d.%m.%Y %H:%M",
             "%d/%m/%Y %H:%M",
             "%d-%m-%Y %H:%M",
-
             "%Y-%m-%d %H:%M",
             "%Y-%m-%d %H:%M:%S",
-
             "%Y/%m/%d %H:%M",
         ]
 
@@ -348,63 +406,348 @@ class CalendarView(ft.Column):
         return "valid"
 
     # ==================================================
+    # РАЗБОР ВРЕМЕНИ СЕССИЙ
+    # ==================================================
+
+    def _parse_datetime(self, value):
+        if value is None:
+            return None
+
+        if isinstance(value, datetime):
+            return value
+
+        if isinstance(value, date):
+            return datetime.combine(
+                value,
+                time.min,
+            )
+
+        if not isinstance(value, str):
+            return None
+
+        value = value.strip()
+
+        if not value:
+            return None
+
+        try:
+            return datetime.fromisoformat(
+                value.replace(
+                    "Z",
+                    "+00:00",
+                )
+            )
+        except ValueError:
+            return None
+
+    def _get_session_intervals(self, session):
+        raw = self._get_value(
+            session,
+            "active_intervals_json",
+            "[]",
+        )
+
+        try:
+            intervals = (
+                json.loads(raw)
+                if isinstance(raw, str)
+                else raw
+            )
+
+        except (
+            json.JSONDecodeError,
+            TypeError,
+        ):
+            intervals = []
+
+        if not isinstance(intervals, list):
+            return []
+
+        now = datetime.now().astimezone()
+        result = []
+
+        for interval in intervals:
+            if not isinstance(interval, dict):
+                continue
+
+            started = self._parse_datetime(
+                interval.get("started_at")
+            )
+
+            ended = self._parse_datetime(
+                interval.get("ended_at")
+            )
+
+            if started is None:
+                continue
+
+            if ended is None:
+                ended = now
+
+            if started.tzinfo is not None:
+                if ended.tzinfo is None:
+                    ended = ended.replace(
+                        tzinfo=started.tzinfo
+                    )
+                else:
+                    ended = ended.astimezone(
+                        started.tzinfo
+                    )
+
+            elif ended.tzinfo is not None:
+                ended = ended.replace(
+                    tzinfo=None
+                )
+
+            if ended <= started:
+                continue
+
+            result.append({
+                "started_at": started,
+                "ended_at": ended,
+            })
+
+        return result
+
+    def _get_session_title(self, session):
+        return str(
+            self._get_value(
+                session,
+                "task_name",
+                "Без названия",
+            )
+            or "Без названия"
+        )
+
+    def _get_session_completed(self, session):
+        value = self._get_value(
+            session,
+            "completed",
+            False,
+        )
+
+        if isinstance(value, str):
+            return value.lower() in (
+                "1",
+                "true",
+                "yes",
+            )
+
+        return bool(value)
+
+    def _get_session_color(self, session):
+        return (
+            CALENDAR_DONE
+            if self._get_session_completed(session)
+            else CALENDAR_ACTIVE
+        )
+
+    def _get_session_active_seconds(self, session):
+        try:
+            return max(
+                0,
+                int(
+                    self._get_value(
+                        session,
+                        "active_seconds",
+                        0,
+                    )
+                    or 0
+                ),
+            )
+        except (TypeError, ValueError):
+            return 0
+
+    def _get_day_intervals(self, sessions, selected_day):
+        result = []
+
+        day_start = datetime.combine(
+            selected_day,
+            time.min,
+        )
+
+        day_end = day_start + timedelta(days=1)
+
+        for session in sessions:
+            intervals = self._get_session_intervals(
+                session
+            )
+
+            for interval in intervals:
+                started = interval["started_at"]
+                ended = interval["ended_at"]
+
+                local_day_start = day_start
+                local_day_end = day_end
+
+                if started.tzinfo is not None:
+                    local_day_start = local_day_start.replace(
+                        tzinfo=started.tzinfo
+                    )
+
+                    local_day_end = local_day_end.replace(
+                        tzinfo=started.tzinfo
+                    )
+
+                overlap_start = max(
+                    started,
+                    local_day_start,
+                )
+
+                overlap_end = min(
+                    ended,
+                    local_day_end,
+                )
+
+                if overlap_end <= overlap_start:
+                    continue
+
+                start_seconds = (
+                    overlap_start.hour * 3600
+                    + overlap_start.minute * 60
+                    + overlap_start.second
+                )
+
+                end_seconds = (
+                    overlap_end.hour * 3600
+                    + overlap_end.minute * 60
+                    + overlap_end.second
+                )
+
+                duration = max(
+                    0,
+                    end_seconds - start_seconds,
+                )
+
+                if duration <= 0:
+                    continue
+
+                result.append({
+                    "session": session,
+                    "title": self._get_session_title(session),
+                    "started_at": overlap_start,
+                    "ended_at": overlap_end,
+                    "start_seconds": start_seconds,
+                    "end_seconds": end_seconds,
+                    "duration_seconds": duration,
+                    "color": self._get_session_color(session),
+                })
+
+        result.sort(
+            key=lambda item: item["start_seconds"]
+        )
+
+        return result
+
+    @staticmethod
+    def _format_duration(seconds):
+        seconds = max(
+            0,
+            int(seconds),
+        )
+
+        hours, remainder = divmod(
+            seconds,
+            3600,
+        )
+
+        minutes = remainder // 60
+
+        if hours:
+            return f"{hours} ч {minutes} мин"
+
+        return f"{minutes} мин"
+
+    @staticmethod
+    def _format_day_percentage(seconds):
+        percentage = seconds / 86400 * 100
+        return f"{percentage:.2f}% суток"
+
+    # ==================================================
     # ПОСТРОЕНИЕ ИНТЕРФЕЙСА
     # ==================================================
 
     def _build(self):
+        self.header = self._build_header()
+
+        self.content_area = ft.ListView(
+            spacing=12,
+            padding=ft.Padding(
+                left=0,
+                top=0,
+                right=8,
+                bottom=24,
+            ),
+            height=520,
+            scroll=ft.ScrollMode.AUTO,
+            auto_scroll=False,
+            controls=[
+                self.weekdays_row,
+                self.calendar_grid,
+
+                ft.Container(
+                    height=1,
+                    bgcolor=CALENDAR_BORDER,
+                ),
+
+                self.selected_date_label,
+                self.sessions_summary,
+                self.sessions_container,
+
+                ft.Container(
+                    height=1,
+                    bgcolor=CALENDAR_BORDER,
+                ),
+
+                self.tasks_container,
+
+                ft.Container(
+                    height=1,
+                    bgcolor=CALENDAR_BORDER,
+                ),
+
+                ft.Text(
+                    "Без даты",
+                    size=16,
+                    weight=ft.FontWeight.BOLD,
+                    color=CALENDAR_TEXT,
+                ),
+
+                self.undated_count_label,
+                self.undated_container,
+
+                ft.Container(
+                    height=1,
+                    bgcolor=CALENDAR_BORDER,
+                ),
+
+                ft.Text(
+                    "Не удалось распознать дату",
+                    size=16,
+                    weight=ft.FontWeight.BOLD,
+                    color=CALENDAR_TEXT,
+                ),
+
+                self.invalid_dates_count_label,
+                self.invalid_dates_container,
+
+                # Реальный дополнительный элемент в конце списка.
+                # Он позволяет прокрутить последнюю секцию выше нижнего края.
+                ft.Container(
+                    height=SCROLL_BOTTOM_SPACE,
+                ),
+            ],
+        )
+
         self.controls = [
-            self._build_header(),
-
-            self.weekdays_row,
-
-            self.calendar_grid,
-
-            ft.Container(
-                height=1,
-                bgcolor=CALENDAR_BORDER,
-            ),
-
-            self.selected_date_label,
-
-            self.tasks_container,
-
-            ft.Container(
-                height=1,
-                bgcolor=CALENDAR_BORDER,
-            ),
-
-            ft.Text(
-                "Без даты",
-                size=16,
-                weight=ft.FontWeight.BOLD,
-                color=CALENDAR_TEXT,
-            ),
-
-            self.undated_count_label,
-
-            self.undated_container,
-
-            ft.Container(
-                height=1,
-                bgcolor=CALENDAR_BORDER,
-            ),
-
-            ft.Text(
-                "Не удалось распознать дату",
-                size=16,
-                weight=ft.FontWeight.BOLD,
-                color=CALENDAR_TEXT,
-            ),
-
-            self.invalid_dates_count_label,
-
-            self.invalid_dates_container,
+            self.header,
+            self.content_area,
         ]
 
         self._render()
 
     # ==================================================
-    # ЗАГОЛОВОК И ПЕРЕКЛЮЧЕНИЕ РЕЖИМОВ
+    # ЗАГОЛОВОК
     # ==================================================
 
     def _build_header(self):
@@ -426,18 +769,9 @@ class CalendarView(ft.Column):
                 ft.Row(
                     spacing=2,
                     controls=[
-                        self._mode_button(
-                            "month",
-                            "Месяц",
-                        ),
-                        self._mode_button(
-                            "week",
-                            "Неделя",
-                        ),
-                        self._mode_button(
-                            "day",
-                            "День",
-                        ),
+                        self._mode_button("month", "Месяц"),
+                        self._mode_button("week", "Неделя"),
+                        self._mode_button("day", "День"),
                     ],
                 ),
 
@@ -457,11 +791,7 @@ class CalendarView(ft.Column):
             ],
         )
 
-    def _mode_button(
-        self,
-        mode,
-        label,
-    ):
+    def _mode_button(self, mode, label):
         selected = self.view_mode == mode
 
         return ft.Container(
@@ -486,32 +816,28 @@ class CalendarView(ft.Column):
         )
 
     def _set_view_mode(self, mode):
-        if mode not in (
-            "month",
-            "week",
-            "day",
-        ):
+        if mode not in ("month", "week", "day"):
+            return
+
+        if self.view_mode == mode:
             return
 
         self.view_mode = mode
 
+        # Перестраиваем заголовок, чтобы обновить цвет кнопок.
+        self.header = self._build_header()
+        self.controls[0] = self.header
+
+        # Обновляем содержимое календаря.
         self._render()
+
+        self.update()
 
     # ==================================================
     # ДНИ НЕДЕЛИ
     # ==================================================
 
     def _build_weekdays(self):
-        names = [
-            "Пн",
-            "Вт",
-            "Ср",
-            "Чт",
-            "Пт",
-            "Сб",
-            "Вс",
-        ]
-
         return ft.Row(
             spacing=3,
             controls=[
@@ -525,7 +851,7 @@ class CalendarView(ft.Column):
                         color=CALENDAR_MUTED,
                     ),
                 )
-                for name in names
+                for name in WEEKDAY_SHORT
             ],
         )
 
@@ -556,11 +882,9 @@ class CalendarView(ft.Column):
 
             self.selected_date = self.current_month
 
-        self.current_month = self.selected_date.replace(
-            day=1
-        )
-
+        self.current_month = self.selected_date.replace(day=1)
         self._render()
+        self.update()
 
     def _next(self, e=None):
         if self.view_mode == "day":
@@ -585,20 +909,16 @@ class CalendarView(ft.Column):
 
             self.selected_date = self.current_month
 
-        self.current_month = self.selected_date.replace(
-            day=1
-        )
-
+        self.current_month = self.selected_date.replace(day=1)
         self._render()
+        self.update()
 
     def go_to_today(self, e=None):
         self.selected_date = date.today()
-
-        self.current_month = date.today().replace(
-            day=1
-        )
+        self.current_month = date.today().replace(day=1)
 
         self._render()
+        self.update()
 
     # ==================================================
     # ГЛАВНАЯ ОТРИСОВКА
@@ -606,46 +926,31 @@ class CalendarView(ft.Column):
 
     def _render(self):
         tasks = self._get_tasks()
+        sessions = self._get_sessions()
 
         self.weekdays_row.visible = (
             self.view_mode == "month"
         )
 
         if self.view_mode == "month":
-            self._render_month(tasks)
+            self._render_month(tasks, sessions)
 
         elif self.view_mode == "week":
-            self._render_week(tasks)
+            self._render_week(tasks, sessions)
 
         elif self.view_mode == "day":
-            self._render_day(tasks)
+            self._render_day(tasks, sessions)
 
         self._render_undated_tasks(tasks)
-
         self._render_invalid_date_tasks(tasks)
 
     # ==================================================
     # МЕСЯЦ
     # ==================================================
 
-    def _render_month(self, tasks):
-        month_names = {
-            1: "Январь",
-            2: "Февраль",
-            3: "Март",
-            4: "Апрель",
-            5: "Май",
-            6: "Июнь",
-            7: "Июль",
-            8: "Август",
-            9: "Сентябрь",
-            10: "Октябрь",
-            11: "Ноябрь",
-            12: "Декабрь",
-        }
-
+    def _render_month(self, tasks, sessions):
         self.month_label.value = (
-            f"{month_names[self.current_month.month]} "
+            f"{MONTH_NAMES[self.current_month.month]} "
             f"{self.current_month.year}"
         )
 
@@ -664,6 +969,7 @@ class CalendarView(ft.Column):
                     self._build_day_cell(
                         day,
                         tasks,
+                        sessions,
                     )
                 )
 
@@ -677,85 +983,107 @@ class CalendarView(ft.Column):
 
         self.calendar_grid.controls = rows
 
-        self._render_selected_date(tasks)
+        self._render_selected_date(tasks, sessions)
 
     # ==================================================
     # НЕДЕЛЯ
     # ==================================================
 
-    def _render_week(self, tasks):
+    def _render_week(self, tasks, sessions):
         week_start = (
             self.selected_date
-            - timedelta(
-                days=self.selected_date.weekday()
-            )
+            - timedelta(days=self.selected_date.weekday())
         )
 
         week_end = week_start + timedelta(days=6)
 
-        if week_start.year == week_end.year:
-            self.month_label.value = (
-                f"{week_start.strftime('%d.%m')} — "
-                f"{week_end.strftime('%d.%m.%Y')}"
-            )
-        else:
-            self.month_label.value = (
-                f"{week_start.strftime('%d.%m.%Y')} — "
-                f"{week_end.strftime('%d.%m.%Y')}"
-            )
+        self.month_label.value = (
+            f"{week_start.strftime('%d.%m.%Y')} — "
+            f"{week_end.strftime('%d.%m.%Y')}"
+        )
 
-        rows = []
-
-        # На широком экране семь дней располагаются
-        # в одну строку. На узком окне можно прокручивать
-        # календарь по горизонтали.
-        day_cells = []
+        day_columns = []
 
         for offset in range(7):
-            day = week_start + timedelta(
-                days=offset
-            )
+            day = week_start + timedelta(days=offset)
 
-            day_cells.append(
-                self._build_day_cell(
+            day_columns.append(
+                self._build_timeline_day(
                     day,
+                    sessions,
                     tasks,
-                    compact=False,
+                    week_mode=True,
                 )
             )
 
-        rows.append(
-            ft.Row(
-                spacing=5,
-                expand=True,
-                controls=day_cells,
-            )
+        timeline = ft.Row(
+            spacing=4,
+            vertical_alignment=ft.CrossAxisAlignment.START,
+            controls=day_columns,
         )
 
-        self.calendar_grid.controls = rows
+        self.calendar_grid.controls = [
+            ft.Row(
+                expand=True,
+                scroll=ft.ScrollMode.AUTO,
+                controls=[
+                    ft.Container(
+                        width=7 * (
+                            WEEK_DAY_MIN_WIDTH + TIME_LABEL_WIDTH
+                        ) + 6 * 4,
+                        content=timeline,
+                    )
+                ],
+            )
+        ]
 
-        self._render_selected_date(tasks)
+        self._render_selected_date(tasks, sessions)
 
     # ==================================================
     # ДЕНЬ
     # ==================================================
 
-    def _render_day(self, tasks):
+    def _render_day(self, tasks, sessions):
         day = self.selected_date
 
-        weekday_names = [
-            "Понедельник",
-            "Вторник",
-            "Среда",
-            "Четверг",
-            "Пятница",
-            "Суббота",
-            "Воскресенье",
+        self.month_label.value = (
+            f"{WEEKDAY_NAMES[day.weekday()]}, "
+            f"{day.strftime('%d.%m.%Y')}"
+        )
+
+        timeline = self._build_timeline_day(
+            day,
+            sessions,
+            tasks,
+            week_mode=False,
+        )
+
+        self.calendar_grid.controls = [
+            ft.Row(
+                expand=True,
+                scroll=ft.ScrollMode.AUTO,
+                controls=[
+                    timeline,
+                ],
+            )
         ]
 
-        self.month_label.value = (
-            f"{weekday_names[day.weekday()]}, "
-            f"{day.strftime('%d.%m.%Y')}"
+        self._render_selected_date(tasks, sessions)
+
+    # ==================================================
+    # ВРЕМЕННАЯ ШКАЛА
+    # ==================================================
+
+    def _build_timeline_day(
+        self,
+        day,
+        sessions,
+        tasks,
+        week_mode=False,
+    ):
+        intervals = self._get_day_intervals(
+            sessions,
+            day,
         )
 
         day_tasks = [
@@ -764,41 +1092,262 @@ class CalendarView(ft.Column):
             if self._get_task_date(task) == day
         ]
 
-        self.calendar_grid.controls = [
-            ft.Container(
-                padding=16,
-                border_radius=10,
+        total_active = sum(
+            item["duration_seconds"]
+            for item in intervals
+        )
+
+        day_title = (
+            f"{WEEKDAY_SHORT[day.weekday()]} "
+            f"{day.day}"
+        )
+
+        if week_mode:
+            header = ft.Container(
+                height=42,
+                alignment=ft.Alignment.CENTER,
+                bgcolor=(
+                    CALENDAR_TODAY
+                    if day == date.today()
+                    else CALENDAR_BACKGROUND
+                ),
+                border_radius=7,
+                content=ft.Column(
+                    spacing=0,
+                    horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                    alignment=ft.MainAxisAlignment.CENTER,
+                    controls=[
+                        ft.Text(
+                            day_title,
+                            size=12,
+                            weight=ft.FontWeight.BOLD,
+                            color=CALENDAR_TEXT,
+                        ),
+                        ft.Text(
+                            self._format_duration(total_active),
+                            size=9,
+                            color=CALENDAR_MUTED,
+                        ),
+                    ],
+                ),
+            )
+
+            day_width = WEEK_DAY_MIN_WIDTH
+
+        else:
+            header = ft.Container(
+                padding=10,
                 bgcolor=CALENDAR_TODAY,
+                border_radius=8,
                 content=ft.Row(
                     alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
                     controls=[
                         ft.Text(
                             day.strftime("%d.%m.%Y"),
-                            size=18,
+                            size=15,
                             weight=ft.FontWeight.BOLD,
                             color=CALENDAR_TEXT,
                         ),
-
                         ft.Text(
-                            f"Задач: {len(day_tasks)}",
-                            size=13,
+                            (
+                                f"Фактически: "
+                                f"{self._format_duration(total_active)}"
+                                f" · "
+                                f"{self._format_day_percentage(total_active)}"
+                            ),
+                            size=11,
                             color=CALENDAR_ACCENT,
                         ),
                     ],
                 ),
             )
+
+            day_width = 560
+
+        # ---------- Подписи часов ----------
+
+        hour_labels = []
+
+        for hour in range(24):
+            hour_labels.append(
+                ft.Container(
+                    width=TIME_LABEL_WIDTH - 5,
+                    height=HOUR_HEIGHT,
+                    alignment=ft.Alignment.TOP_RIGHT,
+                    padding=ft.Padding(
+                        right=5,
+                        top=0,
+                        left=0,
+                        bottom=0,
+                    ),
+                    content=ft.Text(
+                        f"{hour:02d}:00",
+                        size=9,
+                        color=CALENDAR_MUTED,
+                    ),
+                )
+            )
+
+        time_column = ft.Column(
+            spacing=0,
+            controls=hour_labels,
+        )
+
+        # ---------- Фон временной шкалы ----------
+
+        grid_lines = []
+
+        for hour in range(25):
+            grid_lines.append(
+                ft.Container(
+                    left=0,
+                    right=0,
+                    top=hour * HOUR_HEIGHT,
+                    height=1,
+                    bgcolor=CALENDAR_BORDER,
+                )
+            )
+
+        for hour in range(24):
+            grid_lines.append(
+                ft.Container(
+                    left=0,
+                    right=0,
+                    top=hour * HOUR_HEIGHT + HOUR_HEIGHT / 2,
+                    height=1,
+                    bgcolor="#EDF3F6",
+                )
+            )
+
+        # ---------- Рабочие интервалы ----------
+
+        interval_controls = []
+
+        for item in intervals:
+            start = item["start_seconds"]
+            end = item["end_seconds"]
+
+            top = start / 60
+            height = max(5, (end - start) / 60)
+
+            top *= HOUR_HEIGHT / 60
+            height *= HOUR_HEIGHT / 60
+
+            duration = item["duration_seconds"]
+            percent = duration / 86400 * 100
+
+            start_text = item["started_at"].strftime("%H:%M")
+            end_text = item["ended_at"].strftime("%H:%M")
+
+            interval_controls.append(
+                ft.Container(
+                    left=3,
+                    right=3,
+                    top=top,
+                    height=height,
+                    padding=4,
+                    border_radius=6,
+                    bgcolor=ft.Colors.with_opacity(
+                        0.9,
+                        item["color"],
+                    ),
+                    clip_behavior=ft.ClipBehavior.HARD_EDGE,
+                    content=ft.Column(
+                        spacing=1,
+                        controls=[
+                            ft.Text(
+                                item["title"],
+                                size=10 if week_mode else 12,
+                                weight=ft.FontWeight.BOLD,
+                                color="#FFFFFF",
+                                max_lines=2,
+                                overflow=ft.TextOverflow.ELLIPSIS,
+                            ),
+                            ft.Text(
+                                f"{start_text}–{end_text}",
+                                size=9,
+                                color="#FFFFFF",
+                            ),
+                            ft.Text(
+                                (
+                                    f"{self._format_duration(duration)}"
+                                    f" · {percent:.2f}% суток"
+                                ),
+                                size=8 if week_mode else 10,
+                                color="#FFFFFF",
+                            ),
+                        ],
+                    ),
+                )
+            )
+
+        timeline_stack = ft.Stack(
+            width=day_width,
+            height=DAY_HEIGHT,
+            controls=[
+                *grid_lines,
+                *interval_controls,
+            ],
+        )
+
+        timeline_row = ft.Row(
+            spacing=2,
+            vertical_alignment=ft.CrossAxisAlignment.START,
+            controls=[
+                time_column,
+                timeline_stack,
+            ],
+        )
+
+        # ---------- Задачи дня ----------
+
+        task_labels = [
+            self._build_task_card(task)
+            for task in day_tasks
         ]
 
-        self._render_selected_date(tasks)
+        task_section = ft.Column(
+            spacing=5,
+            controls=[
+                ft.Text(
+                    "Задачи дня",
+                    size=12,
+                    weight=ft.FontWeight.BOLD,
+                    color=CALENDAR_TEXT,
+                ),
+                *task_labels,
+            ],
+        )
+
+        return ft.Container(
+            width=day_width + TIME_LABEL_WIDTH,
+            expand=False,
+            padding=5,
+            border_radius=8,
+            bgcolor=CALENDAR_CARD,
+            border=ft.Border.all(
+                0.7,
+                CALENDAR_BORDER,
+            ),
+            content=ft.Column(
+                spacing=6,
+                controls=[
+                    header,
+                    timeline_row,
+                    task_section,
+                ],
+            ),
+        )
 
     # ==================================================
-    # ЯЧЕЙКА КАЛЕНДАРЯ
+    # ЯЧЕЙКА МЕСЯЦА
     # ==================================================
 
     def _build_day_cell(
         self,
         day,
         tasks,
+        sessions=None,
         compact=True,
     ):
         is_current_month = (
@@ -807,7 +1356,6 @@ class CalendarView(ft.Column):
         )
 
         is_today = day == date.today()
-
         is_selected = day == self.selected_date
 
         day_tasks = [
@@ -816,9 +1364,16 @@ class CalendarView(ft.Column):
             if self._get_task_date(task) == day
         ]
 
+        day_sessions = []
+
+        if sessions:
+            day_sessions = self._get_day_intervals(
+                sessions,
+                day,
+            )
+
         if is_selected:
             background = CALENDAR_TODAY
-
             border = ft.Border.all(
                 width=1.5,
                 color=CALENDAR_ACCENT,
@@ -826,7 +1381,6 @@ class CalendarView(ft.Column):
 
         elif is_today:
             background = "#EFFAFF"
-
             border = ft.Border.all(
                 width=1,
                 color=CALENDAR_ACCENT,
@@ -834,7 +1388,6 @@ class CalendarView(ft.Column):
 
         else:
             background = CALENDAR_CARD
-
             border = ft.Border.all(
                 width=0.7,
                 color=CALENDAR_BORDER,
@@ -846,12 +1399,10 @@ class CalendarView(ft.Column):
             day_color = CALENDAR_TEXT
 
         task_labels = []
-
         limit = 2 if compact else 5
 
         for task in day_tasks[:limit]:
             title = self._get_task_title(task)
-
             color = self._get_task_color(task)
 
             task_labels.append(
@@ -883,26 +1434,38 @@ class CalendarView(ft.Column):
                 )
             )
 
-        weekday_names = [
-            "Пн",
-            "Вт",
-            "Ср",
-            "Чт",
-            "Пт",
-            "Сб",
-            "Вс",
-        ]
+        total_active = sum(
+            item["duration_seconds"]
+            for item in day_sessions
+        )
+
+        if total_active:
+            task_labels.append(
+                ft.Container(
+                    padding=4,
+                    border_radius=4,
+                    bgcolor="#E4F7F2",
+                    content=ft.Text(
+                        (
+                            f"● {self._format_duration(total_active)} "
+                            f"работы"
+                        ),
+                        size=9,
+                        color=CALENDAR_DONE,
+                        weight=ft.FontWeight.BOLD,
+                    ),
+                )
+            )
 
         cell_controls = [
             ft.Row(
                 alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
                 controls=[
                     ft.Text(
-                        weekday_names[day.weekday()],
+                        WEEKDAY_SHORT[day.weekday()],
                         size=9,
                         color=CALENDAR_MUTED,
                     ),
-
                     ft.Text(
                         str(day.day),
                         size=12,
@@ -915,17 +1478,12 @@ class CalendarView(ft.Column):
                     ),
                 ],
             ),
-
             *task_labels,
         ]
 
         return ft.Container(
             expand=True,
-            height=(
-                92
-                if compact
-                else 150
-            ),
+            height=92 if compact else 150,
             padding=4,
             border_radius=8,
             bgcolor=background,
@@ -943,32 +1501,74 @@ class CalendarView(ft.Column):
 
     def _select_date(self, selected):
         self.selected_date = selected
-
-        self.current_month = selected.replace(
-            day=1
-        )
+        self.current_month = selected.replace(day=1)
 
         self._render()
+        self.update()
 
     # ==================================================
-    # СПИСОК ЗАДАЧ ВЫБРАННОГО ДНЯ
+    # СПИСОК ЗАДАЧ И СЕССИЙ ВЫБРАННОГО ДНЯ
     # ==================================================
 
-    def _render_selected_date(self, tasks=None):
+    def _render_selected_date(
+        self,
+        tasks=None,
+        sessions=None,
+    ):
         if tasks is None:
             tasks = self._get_tasks()
 
+        if sessions is None:
+            sessions = self._get_sessions()
+
         self.selected_date_label.value = (
-            f"Задачи на "
+            f"Задачи и работа за "
             f"{self.selected_date.strftime('%d.%m.%Y')}"
         )
 
         day_tasks = [
             task
             for task in tasks
-            if self._get_task_date(task)
-            == self.selected_date
+            if self._get_task_date(task) == self.selected_date
         ]
+
+        day_intervals = self._get_day_intervals(
+            sessions,
+            self.selected_date,
+        )
+
+        total_active = sum(
+            item["duration_seconds"]
+            for item in day_intervals
+        )
+
+        self.sessions_summary.value = (
+            f"Рабочих интервалов: {len(day_intervals)}"
+            f" · Фактически: {self._format_duration(total_active)}"
+            f" · {self._format_day_percentage(total_active)}"
+        )
+
+        self.sessions_container.controls = []
+
+        if not day_intervals:
+            self.sessions_container.controls.append(
+                ft.Container(
+                    padding=12,
+                    border_radius=10,
+                    bgcolor=CALENDAR_BACKGROUND,
+                    content=ft.Text(
+                        "За этот день нет записанных рабочих интервалов.",
+                        size=12,
+                        color=CALENDAR_MUTED,
+                    ),
+                )
+            )
+
+        else:
+            for item in day_intervals:
+                self.sessions_container.controls.append(
+                    self._build_interval_card(item)
+                )
 
         self.tasks_container.controls = []
 
@@ -986,12 +1586,62 @@ class CalendarView(ft.Column):
                 )
             )
 
-            return
+        else:
+            for task in day_tasks:
+                self.tasks_container.controls.append(
+                    self._build_task_card(task)
+                )
 
-        for task in day_tasks:
-            self.tasks_container.controls.append(
-                self._build_task_card(task)
-            )
+    def _build_interval_card(self, item):
+        duration = item["duration_seconds"]
+        percent = duration / 86400 * 100
+
+        started = item["started_at"].strftime("%H:%M")
+        ended = item["ended_at"].strftime("%H:%M")
+
+        return ft.Container(
+            padding=12,
+            border_radius=10,
+            bgcolor=CALENDAR_CARD,
+            border=ft.Border.only(
+                left=ft.BorderSide(
+                    width=4,
+                    color=item["color"],
+                )
+            ),
+            content=ft.Column(
+                spacing=4,
+                controls=[
+                    ft.Text(
+                        item["title"],
+                        size=13,
+                        weight=ft.FontWeight.BOLD,
+                        color=CALENDAR_TEXT,
+                    ),
+                    ft.Text(
+                        f"{started} — {ended}",
+                        size=12,
+                        color=CALENDAR_ACCENT,
+                    ),
+                    ft.Row(
+                        alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                        controls=[
+                            ft.Text(
+                                self._format_duration(duration),
+                                size=11,
+                                color=CALENDAR_MUTED,
+                            ),
+                            ft.Text(
+                                f"{percent:.2f}% суток",
+                                size=11,
+                                color=CALENDAR_ACCENT,
+                                weight=ft.FontWeight.BOLD,
+                            ),
+                        ],
+                    ),
+                ],
+            ),
+        )
 
     # ==================================================
     # КАРТОЧКА ЗАДАЧИ
@@ -999,9 +1649,7 @@ class CalendarView(ft.Column):
 
     def _build_task_card(self, task):
         completed = self._is_completed(task)
-
         color = self._get_task_color(task)
-
         title = self._get_task_title(task)
 
         if completed:
@@ -1047,7 +1695,6 @@ class CalendarView(ft.Column):
                         border_radius=20,
                         bgcolor=color,
                     ),
-
                     ft.Column(
                         expand=True,
                         spacing=3,
@@ -1058,7 +1705,6 @@ class CalendarView(ft.Column):
                                 weight=ft.FontWeight.W_500,
                                 color=CALENDAR_TEXT,
                             ),
-
                             ft.Text(
                                 f"{status} · {date_text}",
                                 size=11,
@@ -1066,7 +1712,6 @@ class CalendarView(ft.Column):
                             ),
                         ],
                     ),
-
                     ft.Icon(
                         ft.Icons.CHEVRON_RIGHT,
                         color=CALENDAR_MUTED,
@@ -1108,7 +1753,6 @@ class CalendarView(ft.Column):
                     color=CALENDAR_MUTED,
                 )
             )
-
             return
 
         for task in undated_tasks:
@@ -1148,12 +1792,10 @@ class CalendarView(ft.Column):
                     color=CALENDAR_MUTED,
                 )
             )
-
             return
 
         for task in invalid_tasks:
             raw_date = self._get_raw_task_date(task)
-
             title = self._get_task_title(task)
 
             self.invalid_dates_container.controls.append(
@@ -1182,7 +1824,6 @@ class CalendarView(ft.Column):
                                 weight=ft.FontWeight.W_500,
                                 color=CALENDAR_TEXT,
                             ),
-
                             ft.Text(
                                 f"Не распознана дата: {raw_date}",
                                 size=11,
@@ -1203,10 +1844,9 @@ class CalendarView(ft.Column):
             - создания задачи;
             - редактирования задачи;
             - удаления задачи;
-            - завершения задачи.
-
-        Повторно получает актуальный список
-        через tasks_provider.
+            - завершения задачи;
+            - изменения состояния рабочей сессии.
         """
 
         self._render()
+        self.update()

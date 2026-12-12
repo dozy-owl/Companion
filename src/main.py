@@ -75,7 +75,8 @@ def init_database():
             ON sessions(started_at);
         """)
 
-        # Миграция старой базы: добавляем статистику микрошагов.
+        # Миграция старой базы: добавляем статистику микрошагов
+        # и фактические интервалы работы.
         columns = {
             row["name"]
             for row in con.execute(
@@ -87,6 +88,12 @@ def init_database():
             con.execute("""
                 ALTER TABLE sessions
                 ADD COLUMN step_times_json TEXT NOT NULL DEFAULT '[]'
+            """)
+
+        if "active_intervals_json" not in columns:
+            con.execute("""
+                ALTER TABLE sessions
+                ADD COLUMN active_intervals_json TEXT NOT NULL DEFAULT '[]'
             """)
 
 
@@ -395,214 +402,6 @@ class Task(ft.Container):
 
 @ft.control
 class CompanionApp(ft.Column):
-    # def init(self):
-    #     self.expand = True
-    #     self.spacing = 8
-    #     self._saved_size = None
-
-    #             # ---------- СПИСОК ЗАДАЧ ----------
-    #     self.tasks_list = ft.ListView(
-    #         expand=True,
-    #         spacing=10,
-    #         padding=10,
-    #         scroll=ft.ScrollMode.AUTO,
-    #         auto_scroll=False,
-    #     )
-
-    #     self.tasks_view = ft.Container(
-    #         expand=True,
-    #         bgcolor=CARD,              # подложка
-    #         border_radius=18,
-    #         padding=8,
-    #         clip_behavior=ft.ClipBehavior.HARD_EDGE,
-    #         content=self.tasks_list,
-    #     )
-
-    #     self._view_name = "tasks"
-    #     self._search_query = ""
-
-    #     self._session_started_at = None
-    #     self._session_started_mono = None
-    #     self._session_active_since = None
-    #     self._session_active_seconds = 0.0
-    #     self._session_task_name = ""
-    #     self._session_planned_seconds = 0
-    #     self._session_notes = ""
-
-    #     self._session_id = None
-    #     self._session_task = None
-
-    #     self._session_step_times = []
-    #     self._session_current_step_index = 0
-    #     self._session_step_active_since = None
-
-    #     self.search_field = ft.TextField(
-    #         hint_text="Поиск задач...",
-    #         prefix_icon=ft.Icons.SEARCH,
-    #         dense=True,
-    #         border_radius=14,
-    #         on_change=self._on_search,
-    #     )
-
-    #     self.nav_bar = ft.Row(
-    #         alignment=ft.MainAxisAlignment.CENTER,
-    #         spacing=8,
-    #         controls=[
-    #             ft.TextButton(
-    #                 "Задачи",
-    #                 icon=ft.Icons.CHECKLIST,
-    #                 on_click=lambda e: self.show_view("tasks"),
-    #             ),
-    #             ft.TextButton(
-    #                 "История",
-    #                 icon=ft.Icons.HISTORY,
-    #                 on_click=lambda e: self.show_view("history"),
-    #             ),
-    #             ft.TextButton(
-    #                 "Календарь",
-    #                 icon=ft.Icons.CALENDAR_MONTH,
-    #                 on_click=lambda e: self.show_view("calendar"),
-    #             ),
-    #         ],
-    #     )
-
-    #     # ---------- ИСТОРИЯ ----------
-    #     self.history_list = ft.ListView(
-    #         expand=True,
-    #         spacing=8,
-    #         padding=10,
-    #         scroll=ft.ScrollMode.AUTO,
-    #         auto_scroll=False,
-    #     )
-
-    #     self.history_view = ft.Container(
-    #         expand=True,
-    #         bgcolor=CARD,
-    #         border_radius=18,
-    #         padding=8,
-    #         clip_behavior=ft.ClipBehavior.HARD_EDGE,
-    #         content=self.history_list,
-    #     )
-
-    #     # ---------- КАЛЕНДАРЬ ----------
-    #     self.calendar_list = ft.ListView(
-    #         expand=True,
-    #         spacing=8,
-    #         padding=10,
-    #         scroll=ft.ScrollMode.AUTO,
-    #         auto_scroll=False,
-    #     )
-
-    #     self.calendar_view = ft.Container(
-    #         expand=True,
-    #         bgcolor=CARD,
-    #         border_radius=18,
-    #         padding=8,
-    #         clip_behavior=ft.ClipBehavior.HARD_EDGE,
-    #         content=self.calendar_list,
-    #     )
-
-    #     self.empty_hint = ft.Container(
-    #         expand=False,
-    #         alignment=ft.Alignment.CENTER,
-    #         content=glass(
-    #             ft.Column(
-    #                 alignment=ft.MainAxisAlignment.CENTER,
-    #                 horizontal_alignment=ft.CrossAxisAlignment.CENTER,
-    #                 tight=True,
-    #                 controls=[
-    #                     ft.Text("🌊", size=60),
-    #                     ft.Text(
-    #                         "Задач пока нет",
-    #                         size=18,
-    #                         color=FOAM
-    #                     ),
-    #                     ft.Text(
-    #                         "Нажмите «+», чтобы добавить первую",
-    #                         size=13,
-    #                         color=MUTED
-    #                     ),
-    #                 ],
-    #             ),
-    #             padding=28
-    #         ),
-    #     )
-
-    #     self.filter = ft.TabBar(
-    #         scrollable=False,
-    #         tabs=[
-    #             ft.Tab(label="Все"),
-    #             ft.Tab(label="Активные"),
-    #             ft.Tab(label="Завершённые"),
-    #         ],
-    #     )
-
-    #     self.filter_tabs = ft.Tabs(
-    #         length=3,
-    #         selected_index=0,
-    #         on_change=lambda e: self.update(),
-    #         content=self.filter,
-    #     )
-
-    #     self.session_view = ft.Container(
-    #         expand=True,
-    #         visible=False
-    #     )
-
-    #     self.header = ft.Container(
-    #         padding=14,
-    #         border_radius=18,
-    #         bgcolor=CARD,
-    #         margin=ft.Margin(bottom=4),
-    #         content=ft.Row(
-    #             alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
-    #             vertical_alignment=ft.CrossAxisAlignment.CENTER,
-    #             controls=[
-    #                 ft.Column(
-    #                     spacing=2,
-    #                     controls=[
-    #                         ft.Text(
-    #                             greeting(),
-    #                             size=16,
-    #                             color=MUTED
-    #                         ),
-    #                         ft.Text(
-    #                             "Компаньон",
-    #                             size=40,
-    #                             weight=ft.FontWeight.BOLD,
-    #                             color=FOAM
-    #                         ),
-    #                         ft.Text(
-    #                             "Сопроводитель задач для нейроотличных",
-    #                             size=14,
-    #                             color=CYAN
-    #                         ),
-    #                     ],
-    #                 ),
-    #                 ft.Text("🐋", size=64),
-    #             ],
-    #         ),
-    #     )
-
-    #     # ВАЖНО:
-    #     # В основной Column находятся только контейнеры разделов.
-    #     # Каждый контейнер занимает доступную высоту, а ListView
-    #     # прокручивает собственное содержимое внутри этой высоты.
-    #     self.controls = [
-    #         self.header,
-    #         self.nav_bar,
-    #         self.search_field,
-    #         self.filter_tabs,
-    #         self.empty_hint,
-    #         self.tasks_view,
-    #         self.history_view,
-    #         self.calendar_view,
-    #         self.session_view,
-    #     ]
-
-    #     init_database()
-    #     self._load_saved_tasks()
-    #     self._apply_visibility()
 
     def init(self):
         self.expand = True
@@ -626,6 +425,11 @@ class CompanionApp(ft.Column):
         self._session_started_mono = None
         self._session_active_since = None
         self._session_active_seconds = 0.0
+
+        # Фактические интервалы работы для календаря.
+        self._session_active_intervals = []
+        self._session_interval_started_at = None
+
         self._session_task_name = ""
         self._session_planned_seconds = 0
         self._session_notes = ""
@@ -682,6 +486,7 @@ class CompanionApp(ft.Column):
         self.calendar_view = CalendarView(
             tasks_provider=lambda: self.tasks_list.controls,
             on_task_click=self.show_task_details,
+            sessions_provider=self._load_sessions_for_calendar,
         )
 
         self.empty_hint = ft.Container(
@@ -781,6 +586,25 @@ class CompanionApp(ft.Column):
         init_database()
         self._load_saved_tasks()
         self._apply_visibility()
+
+    def _load_sessions_for_calendar(self):
+        with db_connect() as con:
+            rows = con.execute(
+                """
+                SELECT
+                    id,
+                    task_name,
+                    started_at,
+                    ended_at,
+                    active_seconds,
+                    completed,
+                    active_intervals_json
+                FROM sessions
+                ORDER BY started_at
+                """
+            ).fetchall()
+
+        return [dict(row) for row in rows]
 
     def _load_saved_tasks(self):
         with db_connect() as con:
@@ -1193,6 +1017,11 @@ class CompanionApp(ft.Column):
         self._session_started_mono = time.monotonic()
         self._session_active_since = None
         self._session_active_seconds = 0.0
+
+        # Начинаем новую историю фактических интервалов.
+        self._session_active_intervals = []
+        self._session_interval_started_at = None
+
         self._session_task_name = task.task_name
         self._session_task = task
 
@@ -1242,9 +1071,10 @@ class CompanionApp(ft.Column):
                     planned_seconds,
                     completed,
                     notes,
-                    step_times_json
+                    step_times_json,
+                    active_intervals_json
                 )
-                VALUES (?, ?, ?, ?, 0, ?, 0, '', ?)
+                VALUES (?, ?, ?, ?, 0, ?, 0, '', ?, '[]')
                 """,
                 (
                     self._session_id,
@@ -1292,6 +1122,32 @@ class CompanionApp(ft.Column):
 
         return seconds
 
+    def _get_session_intervals_for_save(self):
+        """
+        Возвращает интервалы для записи в БД.
+
+        Если сессия сейчас активна, добавляет временную копию
+        открытого интервала до текущего момента. Само состояние
+        сессии при этом не изменяется.
+        """
+
+        intervals = [
+            dict(interval)
+            for interval in self._session_active_intervals
+        ]
+
+        if self._session_interval_started_at is not None:
+            now = datetime.now().astimezone().isoformat(
+                timespec="seconds"
+            )
+
+            intervals.append({
+                "started_at": self._session_interval_started_at,
+                "ended_at": now
+            })
+
+        return intervals
+
     def _persist_session_progress(self):
         if self._session_id is None:
             return
@@ -1313,6 +1169,8 @@ class CompanionApp(ft.Column):
             timespec="seconds"
         )
 
+        active_intervals = self._get_session_intervals_for_save()
+
         with db_connect() as con:
             con.execute(
                 """
@@ -1320,7 +1178,8 @@ class CompanionApp(ft.Column):
                 SET ended_at = ?,
                     active_seconds = ?,
                     notes = ?,
-                    step_times_json = ?
+                    step_times_json = ?,
+                    active_intervals_json = ?
                 WHERE id = ?
                 """,
                 (
@@ -1331,14 +1190,25 @@ class CompanionApp(ft.Column):
                         step_times,
                         ensure_ascii=False
                     ),
+                    json.dumps(
+                        active_intervals,
+                        ensure_ascii=False
+                    ),
                     self._session_id,
                 )
             )
 
     def _set_session_running(self, running):
         if running:
+            # Не открываем второй интервал, если сессия уже активна.
             if self._session_active_since is None:
                 self._session_active_since = time.monotonic()
+
+                self._session_interval_started_at = (
+                    datetime.now()
+                    .astimezone()
+                    .isoformat(timespec="seconds")
+                )
 
             if (
                 self._session_step_times
@@ -1349,14 +1219,29 @@ class CompanionApp(ft.Column):
                 self._session_step_active_since = time.monotonic()
 
         else:
-            now = time.monotonic()
+            now_mono = time.monotonic()
 
             if self._session_active_since is not None:
                 self._session_active_seconds += (
-                    now - self._session_active_since
+                    now_mono - self._session_active_since
                 )
 
                 self._session_active_since = None
+
+            # Закрываем интервал только один раз.
+            if self._session_interval_started_at is not None:
+                ended_at = (
+                    datetime.now()
+                    .astimezone()
+                    .isoformat(timespec="seconds")
+                )
+
+                self._session_active_intervals.append({
+                    "started_at": self._session_interval_started_at,
+                    "ended_at": ended_at
+                })
+
+                self._session_interval_started_at = None
 
             if self._session_step_active_since is not None:
                 index = self._session_current_step_index
@@ -1365,7 +1250,7 @@ class CompanionApp(ft.Column):
                     self._session_step_times[index][
                         "active_seconds"
                     ] += (
-                        now - self._session_step_active_since
+                        now_mono - self._session_step_active_since
                     )
 
                 self._session_step_active_since = None
@@ -1384,6 +1269,7 @@ class CompanionApp(ft.Column):
         if self._session_started_at is None:
             return
 
+        # Закрываем последний активный интервал, если он есть.
         self._set_session_running(False)
 
         started = self._session_started_at.isoformat(
@@ -1413,6 +1299,11 @@ class CompanionApp(ft.Column):
             ensure_ascii=False
         )
 
+        active_intervals_json = json.dumps(
+            self._session_active_intervals,
+            ensure_ascii=False
+        )
+
         with db_connect() as con:
             con.execute(
                 """
@@ -1424,7 +1315,8 @@ class CompanionApp(ft.Column):
                     planned_seconds = ?,
                     completed = ?,
                     notes = ?,
-                    step_times_json = ?
+                    step_times_json = ?,
+                    active_intervals_json = ?
                 WHERE id = ?
                 """,
                 (
@@ -1436,6 +1328,7 @@ class CompanionApp(ft.Column):
                     int(completed),
                     self._session_notes,
                     step_times_json,
+                    active_intervals_json,
                     self._session_id,
                 )
             )
@@ -1444,8 +1337,16 @@ class CompanionApp(ft.Column):
         self._session_started_mono = None
         self._session_active_since = None
         self._session_active_seconds = 0.0
+
+        self._session_active_intervals = []
+        self._session_interval_started_at = None
+
         self._session_id = None
         self._session_task = None
+        self._session_task_name = ""
+        self._session_planned_seconds = 0
+        self._session_notes = ""
+
         self._session_step_times = []
         self._session_current_step_index = 0
         self._session_step_active_since = None
@@ -2419,6 +2320,10 @@ class CompanionApp(ft.Column):
         self._finish_session_tracking(
             completed=success
         )
+
+        # Обновляем календарь после окончательной записи
+        # закрытого интервала в базу данных.
+        self.calendar_view.refresh()
 
         self.session_view.visible = False
         self.session_view.content = None
