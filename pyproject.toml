@@ -1,5 +1,5 @@
 [project]
-name = "companion"
+name = "my-app"
 version = "0.1.0"
 description = ""
 readme = "README.md"
@@ -28,7 +28,7 @@ pythonpath = ["src"]
 
 [tool.flet]
 org = "com.mycompany"
-product = "companion"
+product = "my-app"
 company = "Flet"
 copyright = "Copyright (C) 2023-2026 by Flet"
 
