@@ -21,6 +21,7 @@ from typing import Callable
 import flet as ft
 
 from calendar_view import CalendarView
+from statistics_view import StatisticsView
 
 # ---------- палитра (светлая, воздушная) ----------
 OCEAN_TOP = "#E6F8FF"
@@ -161,7 +162,7 @@ def write_assets() -> str:
 ASSETS_DIR = write_assets()
 
 
-# ---------- звуки (без интернета и доп. пакетов) ----------
+# ---------- звуки ----------
 SR = 22050
 
 
@@ -469,6 +470,11 @@ class CompanionApp(ft.Column):
                     icon=ft.Icons.CALENDAR_MONTH,
                     on_click=lambda e: self.show_view("calendar"),
                 ),
+                ft.TextButton(
+                    "Статистика",
+                    icon=ft.Icons.QUERY_STATS,
+                    on_click=lambda e: self.show_view("statistics"),
+                ),
             ],
         )
 
@@ -571,6 +577,8 @@ class CompanionApp(ft.Column):
             ),
         )
 
+        self.statistics_view = StatisticsView()
+
         self.controls = [
             self.header,
             self.nav_bar,
@@ -580,6 +588,7 @@ class CompanionApp(ft.Column):
             self.tasks_view,
             self.history_view,
             self.calendar_view,
+            self.statistics_view,
             self.session_view,
         ]
 
@@ -679,7 +688,6 @@ class CompanionApp(ft.Column):
         self.search_field.visible = tasks_mode
         self.filter_tabs.visible = tasks_mode
 
-        # Показываем контейнер задач, а не сам ListView.
         self.tasks_view.visible = tasks_mode
 
         self.history_view.visible = (
@@ -689,6 +697,11 @@ class CompanionApp(ft.Column):
 
         self.calendar_view.visible = (
             self._view_name == "calendar"
+            and not in_session
+        )
+
+        self.statistics_view.visible = (
+            self._view_name == "statistics"
             and not in_session
         )
 
@@ -703,6 +716,8 @@ class CompanionApp(ft.Column):
 
         elif name == "calendar":
             self.calendar_view.refresh()
+        elif name == "statistics":
+            self.statistics_view.refresh()
 
         self._apply_visibility()
         self.update()
@@ -894,14 +909,12 @@ class CompanionApp(ft.Column):
                     )
                 )
 
-            # Отчёт изначально скрыт.
             report_details = ft.Column(
                 spacing=8,
                 visible=False,
                 controls=report_controls
             )
 
-            # Стрелка раскрытия отчёта.
             report_arrow = ft.IconButton(
                 icon=ft.Icons.KEYBOARD_ARROW_DOWN,
                 icon_color=CYAN,
@@ -2691,11 +2704,23 @@ class CompanionApp(ft.Column):
         def close_dialog(e):
             e.page.pop_dialog()
 
+        def default_task_name():
+            """Название по умолчанию: «Без названия (N)»."""
+            used = sum(
+                1 for t in self.tasks_list.controls
+                if t.task_name.startswith("Без названия")
+            )
+            return f"Без названия ({used + 1})"
+
         def save_task(e):
-            if not task_field.value.strip():
-                task_field.error_text = "Введите название"
-                task_field.update()
-                return
+            entered_name = (task_field.value or "").strip()
+
+            if entered_name:
+                final_name = entered_name
+            elif is_edit:
+                final_name = task.task_name
+            else:
+                final_name = default_task_name()
 
             collected_steps = []
 
@@ -2719,7 +2744,7 @@ class CompanionApp(ft.Column):
                     })
 
             if is_edit:
-                task.task_name = task_field.value
+                task.task_name = final_name
                 task.deadline = deadline_field.value
                 task.steps = collected_steps
 
@@ -2738,7 +2763,7 @@ class CompanionApp(ft.Column):
 
             else:
                 new_task = Task(
-                    task_name=task_field.value,
+                    task_name=final_name,
                     deadline=deadline_field.value,
                     steps=collected_steps,
                     on_status_change=self.task_status_change,

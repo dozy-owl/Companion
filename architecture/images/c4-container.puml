@@ -1,0 +1,27 @@
+
+@startuml
+!include <C4/C4_Container>
+
+title C4 Container — «Компаньон»
+
+Person(user, "Исполнитель", "Пользователь приложения")
+
+System_Boundary(companion, "Система «Компаньон»") {
+
+    Container(app, "Companion Desktop App",        "Python 3 + Flet",        "Отображение списка задач, сессий, календаря и статистики; логика задач, ведение сессии и таймера")
+
+    ContainerDb(db, "Local DB",       "SQLite",        "Локальный файл companion.sqlite3. Таблицы tasks и sessions. Задачи, микрошаги, сессии и заметки")
+}
+
+System_Ext(os, "Операционная система",    "Файловая система, звук, управление окном")
+
+Rel(user, app,    "Вводит задачи, управляет сессиями, отмечает шаги, ведёт заметки и смотрит статистику", "Интерфейс Flet")
+
+Rel(app, user,    "Показывает текущий шаг, таймер, дедлайны и прогресс; подаёт визуальные и звуковые сигналы",    "UI")
+
+Rel(app, db,    "Создаёт, обновляет и читает задачи и сессии", "SQL через sqlite3; JSON в steps_json, step_times_json, active_intervals_json")
+
+Rel(app, os,    "Использует файловую систему, воспроизводит звук, управляет размером и положением окна")
+
+LAYOUT_TOP_DOWN()
+@enduml
